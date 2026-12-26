@@ -40,9 +40,10 @@ class TapAccessibilityService : AccessibilityService() {
     /** Dispatches one tap and suspends until Android reports it completed or cancelled. */
     suspend fun tap(x: Float, y: Float, durationMs: Long): Boolean =
         suspendCancellableCoroutine { cont ->
-            val safeX = x.coerceAtLeast(0f)
-            val safeY = y.coerceAtLeast(0f)
-            val safeDuration = durationMs.coerceIn(1L, GestureDescription.getMaxGestureDuration())
+            val path = Path().apply { moveTo(x, y) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+                .build()
             val callback = object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     if (cont.isActive) cont.resume(true)
@@ -53,10 +54,6 @@ class TapAccessibilityService : AccessibilityService() {
                 }
             }
             val accepted = try {
-                val path = Path().apply { moveTo(safeX, safeY) }
-                val gesture = GestureDescription.Builder()
-                    .addStroke(GestureDescription.StrokeDescription(path, 0L, safeDuration))
-                    .build()
                 dispatchGesture(gesture, callback, null)
             } catch (e: Exception) {
                 false

@@ -1,11 +1,11 @@
 package com.pranto.rapidtap.engine
 
+import android.content.Context
 import android.os.Build
 import android.os.Process as AndroidProcess
 import com.pranto.rapidtap.data.EngineType
 import com.pranto.rapidtap.data.RootStatus
 import com.pranto.rapidtap.data.RuntimeState
-import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -26,7 +26,7 @@ import kotlin.concurrent.thread
  * Kotlin/Java without shipping a native helper binary. That would mean executing our own binary as
  * root, which this engine deliberately avoids.
  */
-class RootEngine : ClickEngine {
+class RootEngine(private val appContext: Context) : ClickEngine {
     override val type = EngineType.ROOT
 
     @Volatile private var device: TouchDevice? = null
@@ -37,7 +37,6 @@ class RootEngine : ClickEngine {
     @Volatile private var contactDown = false
     private var trackingCounter = 0
     private val sessionLock = Any()
-    private val writeLock = Any()
 
     private class Session(val process: Process, val out: OutputStream)
     private class ShellResult(val exitCode: Int, val output: String)
@@ -95,18 +94,37 @@ class RootEngine : ClickEngine {
         if (writable == null || writable.exitCode != 0) {
             return RootStatus.Unsupported("${dev.path} is not writable even as root (blocked by SELinux or the kernel).")
         }
+        grantOverlayPermission()
         device = dev
         return RootStatus.Ready(
-            "evdev injection, ${dev.path} (${dev.name}), ${dev.xMax - dev.xMin + 1}x${dev.yMax - dev.yMin + 1}, slot ${dev.slotMax}"
+            "evdev injection, ${dev.path} (${dev.name}), ${dev.xMax + 1}x${dev.yMax + 1}, slot ${dev.slotMax}"
         )
+    }
+
+    /**
+     * Root can grant the "Display over other apps" app-op directly, so the floating button works
+     * without the user toggling it manually. Only fixed, validated package names are passed to su.
+     */
+    private fun grantOverlayPermission() {
+        val pkg = appContext.packageName
+        if (!PACKAGE_NAME.matches(pkg)) return
+        val r = try {
+            runSu("appops set $pkg SYSTEM_ALERT_WINDOW allow", 15)
+        } catch (_: IOException) {
+            null
+        }
+        if (r == null || r.exitCode != 0) {
+            try {
+                runSu("cmd appops set $pkg SYSTEM_ALERT_WINDOW allow", 15)
+            } catch (_: IOException) {
+            }
+        }
     }
 
     private fun chooseDevice(all: List<TouchDevice>): TouchDevice? {
         val usable = all.filter { it.xMax > it.xMin && it.yMax > it.yMin && it.slotMax >= 0 }
-        val multi = usable.filter { it.slotMax >= 1 && it.trackingMax >= 0 }
-        val candidates = if (multi.isNotEmpty()) multi else usable
-        val direct = candidates.filter { it.direct }
-        val pool = if (direct.isNotEmpty()) direct else candidates
+        val direct = usable.filter { it.direct }
+        val pool = if (direct.isNotEmpty()) direct else usable
         return pool.maxByOrNull { (it.xMax - it.xMin).toLong() * (it.yMax - it.yMin) }
     }
 
@@ -215,7 +233,7 @@ class RootEngine : ClickEngine {
         require(DEVICE_PATH.matches(dev.path)) { "bad device path" }
         val p = ProcessBuilder("su", "-c", "tee ${dev.path}")
             .redirectErrorStream(true)
-            .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
+            .redirectOutput(java.io.File("/dev/null"))
             .start()
         Session(p, p.outputStream).also { session = it }
     }
@@ -227,7 +245,7 @@ class RootEngine : ClickEngine {
         runCatching { s.process.destroy() }
     }
 
-    private fun writeFrame(s: Session, bytes: ByteArray) = synchronized(writeLock) {
+    private fun writeFrame(s: Session, bytes: ByteArray) {
         s.out.write(bytes)
         s.out.flush()
     }
@@ -285,6 +303,7 @@ class RootEngine : ClickEngine {
     private companion object {
         const val MIN_INTERVAL_MS = 10
         val DEVICE_PATH = Regex("^/dev/input/event[0-9]{1,3}$")
+        val PACKAGE_NAME = Regex("^[A-Za-z0-9_.]+$")
 
         const val EV_SYN = 0
         const val EV_ABS = 3
@@ -373,9 +392,7 @@ internal object GeteventParser {
             NAME.find(line)?.let { name = it.groupValues[1] }
             if (line.contains("INPUT_PROP_DIRECT")) direct = true
             AXIS.find(line)?.let {
-                val min = it.groupValues[2].toIntOrNull() ?: return@let
-                val max = it.groupValues[3].toIntOrNull() ?: return@let
-                axes[it.groupValues[1]] = intArrayOf(min, max)
+                axes[it.groupValues[1]] = intArrayOf(it.groupValues[2].toInt(), it.groupValues[3].toInt())
             }
         }
         flush()

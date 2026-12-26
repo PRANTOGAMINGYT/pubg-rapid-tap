@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.pranto.rapidtap.service.OverlayService
 import com.pranto.rapidtap.ui.MainScreen
+import com.pranto.rapidtap.ui.Palette
 import com.pranto.rapidtap.ui.RapidTapTheme
 
 class MainActivity : ComponentActivity() {
@@ -24,6 +25,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val app = application as RapidTapApp
+        val saved = app.settings.current
+        Palette.apply(saved.themeId)
         setContent {
             RapidTapTheme {
                 MainScreen(

@@ -31,6 +31,7 @@ class TriggerView(context: Context) : View(context) {
     private var sessionOn = true
     private var editMode = false
     private var press = 0f
+    private var accent = Color.parseColor("#4F5BD5")
     private var anim: ValueAnimator? = null
     private var tracking = false
 
@@ -39,7 +40,6 @@ class TriggerView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val dashEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
 
     fun configure(buttonPx: Float, triggerPx: Float, sessionOn: Boolean, editMode: Boolean) {
         this.buttonPx = buttonPx
@@ -47,6 +47,13 @@ class TriggerView(context: Context) : View(context) {
         this.sessionOn = sessionOn
         this.editMode = editMode
         invalidate()
+    }
+
+    fun setAccentColor(color: Int) {
+        if (accent != color) {
+            accent = color
+            invalidate()
+        }
     }
 
     fun setHeld(held: Boolean) {
@@ -75,7 +82,7 @@ class TriggerView(context: Context) : View(context) {
         if (press > 0f) {
             stroke.pathEffect = null
             stroke.strokeWidth = r * 0.16f
-            stroke.color = ColorUtils.setAlphaComponent(ACCENT, (120 * press).toInt())
+            stroke.color = ColorUtils.setAlphaComponent(accent, (120 * press).toInt())
             canvas.drawCircle(cx, cy, r * (1f + 0.12f * press), stroke)
         }
 
@@ -87,22 +94,29 @@ class TriggerView(context: Context) : View(context) {
         stroke.color = when {
             editMode -> AMBER
             !sessionOn -> RING_OFF
-            else -> ColorUtils.blendARGB(RING, ACCENT, press)
+            else -> ColorUtils.blendARGB(RING, accent, press)
         }
         canvas.drawCircle(cx, cy, r - stroke.strokeWidth / 2f, stroke)
 
         // glyph: dot + ring
-        fill.color = if (editMode) AMBER else if (sessionOn) ACCENT else RING_OFF
+        fill.color = if (editMode) AMBER else if (sessionOn) accent else RING_OFF
         canvas.drawCircle(cx, cy, r * 0.16f, fill)
         stroke.strokeWidth = max(1.5f, r * 0.05f)
         stroke.color = ColorUtils.setAlphaComponent(fill.color, 140)
         canvas.drawCircle(cx, cy, r * 0.42f, stroke)
 
-        if (editMode) {
-            stroke.strokeWidth = 2f
-            stroke.color = ColorUtils.setAlphaComponent(AMBER, 200)
-            stroke.pathEffect = dashEffect
-            canvas.drawCircle(cx, cy, triggerPx / 2f - 2f, stroke)
+        if (editMode || kotlin.math.abs(triggerPx - buttonPx) > 1f) {
+            // Trigger area: always faintly visible so its outline can be judged; brighter in edit mode.
+            val density = resources.displayMetrics.density
+            val sw = if (editMode) 2f * density else max(1.5f, 1.2f * density)
+            stroke.strokeWidth = sw
+            stroke.color = if (editMode) ColorUtils.setAlphaComponent(AMBER, 220)
+            else ColorUtils.setAlphaComponent(Color.WHITE, 90)
+            stroke.pathEffect = DashPathEffect(
+                if (editMode) floatArrayOf(12f, 10f) else floatArrayOf(6f * density, 5f * density),
+                0f,
+            )
+            canvas.drawCircle(cx, cy, (triggerPx / 2f - sw).coerceAtLeast(0f), stroke)
             stroke.pathEffect = null
         }
     }
@@ -132,7 +146,6 @@ class TriggerView(context: Context) : View(context) {
     }
 
     private companion object {
-        val ACCENT = Color.parseColor("#7C8CFF")
         val AMBER = Color.parseColor("#FFB84D")
         val BODY = Color.parseColor("#E61A1C25")
         val BODY_OFF = Color.parseColor("#B31A1C25")

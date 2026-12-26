@@ -32,6 +32,7 @@ class OverlayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: OverlayController? = null
     private var a11yEngine: AccessibilityEngine? = null
+    private var userStopped = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -45,11 +46,12 @@ class OverlayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            userStopped = true
             stopSelf()
             return START_NOT_STICKY
         }
         startInForeground()
-        if (controller != null) return START_NOT_STICKY
+        if (controller != null) return START_STICKY
 
         val app = application as RapidTapApp
         val engine = AccessibilityEngine().also { a11yEngine = it }
@@ -75,12 +77,27 @@ class OverlayService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         controller?.onConfigurationChanged()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!userStopped) {
+            val restart = Intent(applicationContext, OverlayService::class.java)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    applicationContext.startForegroundService(restart)
+                } else {
+                    applicationContext.startService(restart)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

@@ -6,8 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.PointF
-import android.hardware.display.DisplayManager
-import android.hardware.input.InputManager
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -15,7 +14,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.ContextThemeWrapper
-import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -38,6 +36,8 @@ import com.pranto.rapidtap.engine.AccessibilityEngine
 import com.pranto.rapidtap.engine.ClickEngine
 import com.pranto.rapidtap.engine.PressRequest
 import com.pranto.rapidtap.engine.RootEngine
+import com.pranto.rapidtap.ui.ThemePresets
+import androidx.compose.ui.graphics.toArgb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -82,6 +82,7 @@ class OverlayController(
     private var cy = 0f
     private var sizePx = 0
     private var padPx = 0
+    private var editGravity = Gravity.TOP or Gravity.RIGHT
 
     private var editMode = false
     private var holding = false
@@ -199,24 +200,92 @@ class OverlayController(
         val editPx = dp(28)
         padPx = editPx / 2
 
-        t.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx, Gravity.BOTTOM or Gravity.START)
-        e.layoutParams = FrameLayout.LayoutParams(editPx, editPx, Gravity.TOP or Gravity.END)
+        t.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx, Gravity.CENTER)
+        e.layoutParams = FrameLayout.LayoutParams(editPx, editPx, editGravity)
+        t.setAccentColor(ThemePresets.byId(s.themeId).accent.toArgb())
         t.configure(buttonPx.toFloat(), triggerPx.toFloat(), s.sessionOn, editMode)
         e.editMode = editMode
         frame?.alpha = s.opacityPct / 100f
     }
 
-    /** Positions the window so the button centre sits at (cx, cy), clamped to the screen. */
+    /**
+     * Positions the window so the button centre sits at (cx, cy). The window may dip slightly
+     * off-screen (~45% of its size) so the button can be tucked against a screen edge, while the
+     * button centre always stays on-screen so taps still land inside the display.
+     */
     private fun applyPosition() {
         val params = lp ?: return
         val half = sizePx / 2f
-        params.width = sizePx + padPx
-        params.height = sizePx + padPx
-        params.x = (cx - half).roundToInt().coerceIn(0, max(0, screenW - params.width))
-        params.y = (cy - padPx - half).roundToInt().coerceIn(0, max(0, screenH - params.height))
-        cx = params.x + half
-        cy = params.y + padPx + half
+        val win = sizePx + 2 * padPx
+        val overhang = (sizePx * 0.45f).roundToInt()
+        params.width = win
+        params.height = win
+        params.x = (cx - half - padPx).roundToInt()
+            .coerceIn(-overhang, max(-overhang, screenW - win + overhang))
+        params.y = (cy - half - padPx).roundToInt()
+            .coerceIn(-overhang, max(-overhang, screenH - win + overhang))
+        cx = params.x + half + padPx
+        cy = params.y + half + padPx
+        placeEditIcon()
         pushWindow()
+    }
+
+    /**
+     * Picks where the edit icon sits around the button based on the room available on screen:
+     * top-right, top-left, right side, left side, bottom-right, bottom-left. Avoids the status bar,
+     * navigation bar and display cutout so the icon is always reachable.
+     */
+    private fun placeEditIcon() {
+        val e = editIcon ?: return
+        val inset = systemInsets()
+        val m = dp(4)
+        val half = sizePx / 2f
+        val inner = half - padPx // icon edge nearest to the button centre
+        val outer = half + padPx // icon edge at the window edge
+        val leftLimit = inset.left + m
+        val topLimit = inset.top + m
+        val rightLimit = screenW - inset.right - m
+        val bottomLimit = screenH - inset.bottom - m
+
+        // Each option: gravity + icon bounds [left, top, right, bottom] in screen coordinates.
+        val options = listOf(
+            Gravity.TOP or Gravity.RIGHT to floatArrayOf(cx + inner, cy - outer, cx + outer, cy - inner),
+            Gravity.TOP or Gravity.LEFT to floatArrayOf(cx - outer, cy - outer, cx - inner, cy - inner),
+            Gravity.RIGHT or Gravity.CENTER_VERTICAL to floatArrayOf(cx + inner, cy - padPx, cx + outer, cy + padPx),
+            Gravity.LEFT or Gravity.CENTER_VERTICAL to floatArrayOf(cx - outer, cy - padPx, cx - inner, cy + padPx),
+            Gravity.BOTTOM or Gravity.RIGHT to floatArrayOf(cx + inner, cy + inner, cx + outer, cy + outer),
+            Gravity.BOTTOM or Gravity.LEFT to floatArrayOf(cx - outer, cy + inner, cx - inner, cy + outer),
+        )
+        fun overflow(b: FloatArray): Float =
+            max(0f, leftLimit - b[0]) + max(0f, b[2] - rightLimit) +
+                max(0f, topLimit - b[1]) + max(0f, b[3] - bottomLimit)
+
+        val chosen = options.firstOrNull { overflow(it.second) == 0f }?.first
+            ?: options.minByOrNull { overflow(it.second) }!!.first
+        if (chosen != editGravity) {
+            editGravity = chosen
+            val editPx = dp(28)
+            e.layoutParams = FrameLayout.LayoutParams(editPx, editPx, chosen)
+        }
+    }
+
+    /** System bar / cutout insets of the display, so the edit icon does not hide under them. */
+    private fun systemInsets(): Rect {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                val i = wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                return Rect(i.left, i.top, i.right, i.bottom)
+            } catch (_: Exception) {
+            }
+        }
+        val res = context.resources
+        val topId = res.getIdentifier("status_bar_height", "dimen", "android")
+        val navId = res.getIdentifier("navigation_bar_height", "dimen", "android")
+        val top = if (topId > 0) res.getDimensionPixelSize(topId) else dp(24)
+        val nav = if (navId > 0) res.getDimensionPixelSize(navId) else dp(16)
+        return Rect(0, top, 0, nav)
     }
 
     private fun pushWindow() {
@@ -232,21 +301,13 @@ class OverlayController(
         editIcon?.editMode = editMode
     }
 
+    @Suppress("DEPRECATION")
     private fun readDisplay() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            val bounds = wm.currentWindowMetrics.bounds
-            screenW = bounds.width()
-            screenH = bounds.height()
-        } else {
-            @Suppress("DEPRECATION")
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(dm)
-            screenW = dm.widthPixels
-            screenH = dm.heightPixels
-        }
-        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        rotation = dm.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+        val dm = DisplayMetrics()
+        wm.defaultDisplay.getRealMetrics(dm)
+        screenW = dm.widthPixels
+        screenH = dm.heightPixels
+        rotation = wm.defaultDisplay.rotation
     }
 
     private fun isPortrait() = screenH >= screenW
@@ -343,18 +404,9 @@ class OverlayController(
         } else {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
-        // Android 12+ blocks touches that pass through an untrusted overlay above the system limit (default 0.8).
-        params.alpha = if (on) passThroughAlpha() else 1f
+        // Android blocks touches that pass through an untrusted overlay more opaque than 0.8.
+        params.alpha = if (on) 0.75f else 1f
         pushWindow()
-    }
-
-    private fun passThroughAlpha(): Float {
-        if (Build.VERSION.SDK_INT >= 31) {
-            val im = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
-            val limit = im?.maximumObscuringOpacityForTouch ?: 0.8f
-            return min(0.75f, (limit - 0.05f).coerceAtLeast(0.1f))
-        }
-        return 0.75f
     }
 
     private fun centreOnScreen(): PointF {
@@ -387,16 +439,7 @@ class OverlayController(
         if (panelView != null) return
         endHold()
         val owner = OverlayLifecycleOwner().also { it.create() }
-        val usableH = if (Build.VERSION.SDK_INT >= 30) {
-            val metrics = wm.currentWindowMetrics
-            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-            )
-            max(1, metrics.bounds.height() - insets.top - insets.bottom)
-        } else {
-            screenH
-        }
-        val maxH = ((usableH / context.resources.displayMetrics.density) * 0.88f).toInt()
+        val maxH = ((screenH / context.resources.displayMetrics.density) * 0.88f).toInt()
         val view = ComposeView(themed).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
@@ -417,11 +460,11 @@ class OverlayController(
             width,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.CENTER_HORIZONTAL or (if (buttonInTopHalf) Gravity.BOTTOM else Gravity.TOP)
-            y = dp(16)
+            y = dp(28)
         }
         try {
             wm.addView(view, params)

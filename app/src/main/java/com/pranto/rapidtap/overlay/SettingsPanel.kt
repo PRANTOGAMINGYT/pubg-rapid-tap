@@ -4,10 +4,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,10 +32,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +51,10 @@ import com.pranto.rapidtap.data.RuntimeState
 import com.pranto.rapidtap.data.SettingsStore
 import com.pranto.rapidtap.ui.Palette
 import com.pranto.rapidtap.ui.RapidTapTheme
+import com.pranto.rapidtap.ui.loadAssetThemeImage
+import com.pranto.rapidtap.ui.loadThemeImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -55,27 +66,62 @@ fun SettingsPanel(
 ) {
     RapidTapTheme {
         val s by store.state.collectAsState()
+        LaunchedEffect(s.themeId) { Palette.apply(s.themeId) }
         val root by RuntimeState.rootStatus.collectAsState()
         val a11y by RuntimeState.accessibilityConnected.collectAsState()
         var shown by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { shown = true }
 
         val shape = RoundedCornerShape(24.dp)
+        val ctx = LocalContext.current
+        val panelActive = s.useCustomPanelImage && s.customPanelThemePath.isNotEmpty()
+        val defaultPanelImage by produceState<ImageBitmap?>(initialValue = null) {
+            value = withContext(Dispatchers.IO) { loadAssetThemeImage(ctx, "default_panel_bg.jpg") }
+        }
+        val customPanelImage by produceState<ImageBitmap?>(
+            initialValue = null,
+            s.customPanelThemePath,
+            panelActive,
+        ) {
+            value = if (panelActive) {
+                withContext(Dispatchers.IO) { loadThemeImage(s.customPanelThemePath) }
+            } else null
+        }
+        val panelImage: ImageBitmap? =
+            if (panelActive) customPanelImage ?: defaultPanelImage else defaultPanelImage
         AnimatedVisibility(
             visible = shown,
             enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { it / 10 },
         ) {
-            Column(
+            Box(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxHeightDp.dp)
-                    .background(Palette.panel, shape)
-                    .border(1.dp, Palette.stroke, shape)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .clip(shape)
+                    .background(Palette.panel)
+                    .border(1.dp, Palette.stroke, shape),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (panelImage != null) {
+                    Image(
+                        bitmap = panelImage!!,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .background(Palette.panel.copy(alpha = 0.55f))
+                    )
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Rapid Tap", color = Palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     Text(
@@ -114,9 +160,9 @@ fun SettingsPanel(
                 PanelSlider(
                     label = "Button transparency",
                     valueText = "${100 - s.opacityPct}%",
-                    value = (100 - s.opacityPct).toFloat(),
-                    range = (100 - Limits.OPACITY_MAX).toFloat()..(100 - Limits.OPACITY_MIN).toFloat(),
-                ) { v -> store.update { it.copy(opacityPct = 100 - v.roundToInt()) } }
+                    value = s.opacityPct.toFloat(),
+                    range = Limits.OPACITY_MIN.toFloat()..Limits.OPACITY_MAX.toFloat(),
+                ) { v -> store.update { it.copy(opacityPct = v.roundToInt()) } }
 
                 PanelSlider(
                     label = "Button size",
@@ -138,7 +184,7 @@ fun SettingsPanel(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.accent),
-                ) { Text("Move button", color = Palette.bg, fontWeight = FontWeight.SemiBold) }
+                ) { Text("Move button", color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.SemiBold) }
 
                 val active = EngineResolver.resolve(s.engine, root)
                 val engineName = if (active.type == EngineType.ROOT) "Root" else "Accessibility"
@@ -151,6 +197,7 @@ fun SettingsPanel(
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+                }
             }
         }
     }
